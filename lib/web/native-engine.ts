@@ -330,24 +330,60 @@ export interface NativeWebViews {
   };
 }
 
+const SAFARI_VERSION_CACHE_KEY = "qutty.web.safariVersion.v1";
+
 /**
  * A macOS web tile's user agent: the app page's own (the same engine) with the installed Safari's
  * tokens when it is a bare WKWebView one ({@linkcode webTileUserAgent}), else `undefined`.
+ *
+ * Uses a cached Safari version from `localStorage` for 0ms synchronous cold-start resolution while
+ * quietly refreshing from the `links` desktop extension in the background.
  */
 async function denextUserAgent(): Promise<string | undefined> {
   const engineUa = globalThis.navigator?.userAgent ?? "";
   // Not a bare macOS WebKit user agent (WebView2, WebKitGTK, CEF): nothing to ask.
   if (webTileUserAgent(engineUa, "1.0") === undefined) return undefined;
-  const version = await desktopExtension<typeof linksExtension>("links")
-    .safariVersion({});
+  let cached: string | null = null;
+  try {
+    cached = globalThis.localStorage?.getItem(SAFARI_VERSION_CACHE_KEY) ?? null;
+  } catch { /* ignore */ }
+  const refresh = () =>
+    desktopExtension<typeof linksExtension>("links")
+      .safariVersion({})
+      .then((v) => {
+        if (v) {
+          try {
+            globalThis.localStorage?.setItem(SAFARI_VERSION_CACHE_KEY, v);
+          } catch { /* ignore */ }
+        }
+        return v;
+      })
+      .catch(() => null);
+  if (cached) {
+    void refresh();
+    return webTileUserAgent(engineUa, cached);
+  }
+  const version = await refresh();
   return version ? webTileUserAgent(engineUa, version) : undefined;
+}
+
+let prewarmedCaps: Promise<NativeCapabilities> | undefined;
+let prewarmedUa: Promise<string | undefined> | undefined;
+
+/** Start capabilities and user-agent lookups once per window so they overlap with session boot. */
+function cachedCapabilities(): Promise<NativeCapabilities> {
+  return prewarmedCaps ??= webViewCapabilities();
+}
+
+function cachedDenextUserAgent(): Promise<string | undefined> {
+  return prewarmedUa ??= denextUserAgent();
 }
 
 /** Denext's web views. */
 export const denextWebViews: NativeWebViews = {
-  capabilities: () => webViewCapabilities(),
+  capabilities: () => cachedCapabilities(),
   create: (options) => createWebView(options),
-  userAgent: denextUserAgent,
+  userAgent: cachedDenextUserAgent,
   setPrivacyPolicy: (options) => setWebViewPrivacyPolicy(options),
   extensions: {
     list: (partition) => listWebViewExtensions(partition),
@@ -1654,6 +1690,7 @@ export function createNativeEngine(
       captureClip: caps.captureClip === true,
       cookies: caps.cookies === true,
       isolatedProcess: caps.isolatedProcess === true,
+      backgroundColor: caps.backgroundColor === true,
     },
     ...(views.extensions
       ? {

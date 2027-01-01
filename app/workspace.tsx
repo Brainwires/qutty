@@ -2320,10 +2320,20 @@ function WorkspaceView() {
         : undefined,
     [profiles.profiles],
   );
-  // The web engine, over the window's partition: on the desktop once the profile is known (the
-  // window's query names it, or its workspace was joined), so no view opens in another one.
+  // Pre-warm native webview capabilities & Safari UA immediately on mount so they overlap with
+  // `session.join()` instead of waiting serially behind it.
+  useEffect(() => {
+    if (!isDesktop()) return;
+    void denextWebViews.capabilities().catch(() => {});
+    void denextWebViews.userAgent?.().catch(() => {});
+  }, []);
+
+  // The web engine, over the window's partition: when only the single default profile exists,
+  // start immediately without waiting for `session.booted`; with multiple profiles, wait until the
+  // window's profile is known (query, private, or joined workspace) so no view opens in another one.
   const profileKnown = queryProfile !== undefined ||
-    privateWindow !== undefined || session.booted;
+    privateWindow !== undefined || profiles.profiles.length <= 1 ||
+    session.booted;
   useEffect(() => {
     if (!isDesktop()) return void setWebEngine(IframeEngine);
     if (!profileKnown) return;

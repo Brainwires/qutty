@@ -78,7 +78,7 @@ One-time `match` bootstrap from a Mac signed into your Apple Developer account:
 ```sh
 cd mobile
 MATCH_GIT_URL="https://github.com/Brainwires/qutty-ios-certs.git" \
-  deno run -A jsr:@denext/denext@^5.3.0/cli fastlane match appstore
+  deno run -A jsr:@denext/denext@^5.4.0/cli fastlane match appstore
 ```
 
 ### Google Play (Android)
@@ -101,10 +101,10 @@ keytool -genkey -v -keystore upload.jks -keyalg RSA -keysize 2048 -validity 1000
 
 ```sh
 # 1. Generate a P-256 signing keypair (NEVER commit ota.key!)
-deno run -A jsr:@denext/denext@^5.3.0/cli ota keygen ota.key
+deno run -A jsr:@denext/denext@^5.4.0/cli ota keygen ota.key
 
 # 2. Embed the public key into ios/ and android/ native projects
-deno run -A jsr:@denext/denext@^5.3.0/cli mobile add-ota mobile --public-key ota.key.pub
+deno run -A jsr:@denext/denext@^5.4.0/cli mobile add-ota mobile --public-key ota.key.pub
 
 # 3. Store the contents of ota.key in GitHub Secret: DENEXT_OTA_SIGNING_KEY
 ```

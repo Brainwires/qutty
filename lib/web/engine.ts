@@ -437,6 +437,8 @@ export interface WebEngineCapabilities {
   cookies: boolean;
   /** Strict per-tab OS process isolation (`isolatedProcess: true`, Denext 4.32.0). */
   isolatedProcess: boolean;
+  /** Native dark/light initial canvas color (`createWebView({ backgroundColor })`, Denext API 73). */
+  backgroundColor?: boolean;
 }
 
 /** One page view (Denext's `WebViewHandle`, minus `capture`, `evaluate` and `setBounds`). */

@@ -149,22 +149,26 @@ if (!app.sidecarChild) {
   // `session` extension follows the windows opened from now on, these were open before.
   for (const w of app.windows.list()) focusKeeper.follow(w.id, w.window);
   trayMode.install(app, workspaces);
-  // Auto-heal any legacy macOS LaunchAgent plists that pointed at the packaged `.app` binary
-  // (which caused launchd to relaunch Qutty in a loop).
-  void cleanupBrokenWakeLaunchAgent().catch(() => {});
-  void cleanupBrokenSchedulerLaunchAgent().catch(() => {});
-  // Singleton main-process wake listener & trigger watcher: shares ONE mic listener across all
-  // Qutty windows and delivers each wake trigger once without ever respawning Qutty after quit.
-  const handleWakeTrigger = (ev: Parameters<typeof emitWakeTrigger>[0]) => {
-    dockReopenWindow(workspaces, app.windows);
-    emitWakeTrigger(ev);
-  };
-  startWakeTriggerWatcher(handleWakeTrigger);
-  startInProcessWakeListener(handleWakeTrigger);
-  // Local per-user Tile API socket so `qutty tile list / inspect / call` can inspect & drive live tiles.
-  void sharedTileApiServer().start().catch(() => {});
-  // Watch for macOS installed PWA `.app` bundle launches while Qutty is already running.
-  startPwaLaunchWatcher((id) => void launchInstalledPwaById(id));
+  // Defer non-critical background watchers & CLI PATH probes slightly so the Deno event loop
+  // prioritizes revealing the window, answering `session.join()`, and spawning the first webview.
+  setTimeout(() => {
+    // Auto-heal any legacy macOS LaunchAgent plists that pointed at the packaged `.app` binary
+    // (which caused launchd to relaunch Qutty in a loop).
+    void cleanupBrokenWakeLaunchAgent().catch(() => {});
+    void cleanupBrokenSchedulerLaunchAgent().catch(() => {});
+    // Singleton main-process wake listener & trigger watcher: shares ONE mic listener across all
+    // Qutty windows and delivers each wake trigger once without ever respawning Qutty after quit.
+    const handleWakeTrigger = (ev: Parameters<typeof emitWakeTrigger>[0]) => {
+      dockReopenWindow(workspaces, app.windows);
+      emitWakeTrigger(ev);
+    };
+    startWakeTriggerWatcher(handleWakeTrigger);
+    startInProcessWakeListener(handleWakeTrigger);
+    // Local per-user Tile API socket so `qutty tile list / inspect / call` can inspect & drive live tiles.
+    void sharedTileApiServer().start().catch(() => {});
+    // Watch for macOS installed PWA `.app` bundle launches while Qutty is already running.
+    startPwaLaunchWatcher((id) => void launchInstalledPwaById(id));
+  }, 150);
   // Qutty as the web browser (`desktop.app.webBrowser`) and default document opener: an http(s)
   // link opens in a web tile; a local `file://` URL or CLI/second-instance file path opens in a
   // built-in editor tile of the window used last, or a new window (desktop/open-url.ts,

@@ -264,6 +264,7 @@ Deno.test("native: the engine is picked when the runtime hosts web views, else t
     captureClip: false,
     cookies: false,
     isolatedProcess: false,
+    backgroundColor: false,
   });
   assertEquals(webEngine(), engine);
   assertEquals(await detectWebEngine(off.views), engine, "asked once");
