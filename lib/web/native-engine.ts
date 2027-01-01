@@ -1525,7 +1525,12 @@ class NativeView implements WebViewHandle {
       const hitY = verdict.clientY ?? payload.y;
       const video = await this.#hitTestVideoAt(hitX, hitY, seq);
       if (this.#isClosed || seq !== this.#ctxSeq) return;
-      this.#emit("context-menu", video ? { ...payload, video } : payload);
+      const selectionText = payload.selectionText || verdict.selectionText;
+      this.#emit("context-menu", {
+        ...payload,
+        ...(selectionText ? { selectionText } : {}),
+        ...(video ? { video } : {}),
+      });
     } catch {
       if (this.#isClosed || seq !== this.#ctxSeq) return;
       this.#emit("context-menu", payload);

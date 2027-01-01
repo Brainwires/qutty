@@ -29,6 +29,7 @@
 // the held press are CSS animations.
 
 import { useEffect, useLayoutEffect, useRef, useState } from "denext";
+import { readClipboardText } from "../lib/clipboard.ts";
 import { addBookmark, bookmarksFor } from "../lib/web/bookmarks.ts";
 import { isLocalHtmlFileUrl } from "../lib/web/file-url.ts";
 import { securityBadgeOf } from "../lib/web/security.ts";
@@ -1658,10 +1659,12 @@ function PageContextMenu(props: { view: WebTileView }) {
   }
   if (m.isEditable) {
     item("paste", "Paste", () => {
-      void globalThis.navigator?.clipboard?.readText().then(
-        (text) => text && view.insertText(text),
-        (err) => console.warn("web tile: the clipboard refused", err),
-      );
+      void readClipboardText().then((text) => {
+        if (text) view.insertText(text);
+        else if (text === null) {
+          console.warn("web tile: the clipboard refused");
+        }
+      });
     });
   }
   if (!m.video) {

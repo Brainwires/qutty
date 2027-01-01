@@ -90,6 +90,7 @@ import {
   savePagePreview,
   savePageState,
 } from "../lib/web/page-state.ts";
+import { writeClipboardText } from "../lib/clipboard.ts";
 import { registerTabMedia, unregisterTabMedia } from "../lib/web/media.ts";
 import { isLocalHtmlFileUrl, localHtmlFilePath } from "../lib/web/file-url.ts";
 import { suggestedPdfFilename } from "../lib/web/pdf.ts";
@@ -3396,7 +3397,7 @@ export function useWebTile(
   const home = hooks?.home;
   const copy = (text: string) => {
     if (hooksRef.current?.copy) return hooksRef.current.copy(text);
-    void globalThis.navigator?.clipboard?.writeText(text).catch(() => {});
+    void writeClipboardText(text);
   };
   const backIndices = Array.from(
     { length: trail.index },

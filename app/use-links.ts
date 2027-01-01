@@ -17,6 +17,7 @@
 // The opening itself is the backend's (desktop/links.ts); a failure is logged, not shown.
 
 import { useCallback, useEffect, useRef, useState } from "denext";
+import { writeClipboardText } from "../lib/clipboard.ts";
 import {
   editorChoice,
   editorTileArgs,
@@ -168,7 +169,9 @@ export function useLinks(opts: UseLinksOptions) {
   };
 
   const copy = (text: string) => {
-    void globalThis.navigator?.clipboard?.writeText(text).catch(warn("copy"));
+    void writeClipboardText(text).then((ok) => {
+      if (!ok) warn("copy")(new Error("clipboard unavailable"));
+    });
   };
 
   /** The menu's items for a (normalized) hit in terminal `id`. */

@@ -1,6 +1,7 @@
 // Shared right-click context menu entries and clipboard helpers for text editing
 // surfaces (Editor tile & SCM commit message box).
 
+import { readClipboardText, writeClipboardText } from "../lib/clipboard.ts";
 import type { MenuEntry } from "./web-menu.tsx";
 import {
   applicableTransforms,
@@ -133,35 +134,15 @@ function copyTextToClipboard(
   fallbackEl?: HTMLTextAreaElement | null,
   range?: { start: number; end: number },
 ): void {
-  if (navigator.clipboard?.writeText) {
-    void navigator.clipboard.writeText(text).catch(() => {
-      if (fallbackEl && range) {
-        fallbackEl.focus();
-        fallbackEl.setSelectionRange(range.start, range.end);
-        try {
-          document.execCommand?.("copy");
-        } catch { /* ignore */ }
-      }
-    });
-    return;
-  }
-  if (fallbackEl && range) {
-    fallbackEl.focus();
-    fallbackEl.setSelectionRange(range.start, range.end);
-    try {
-      document.execCommand?.("copy");
-    } catch { /* ignore */ }
-  }
-}
-
-/** Read plain text from the clipboard, returning `null` if unavailable or denied. */
-async function readClipboardText(): Promise<string | null> {
-  if (!navigator.clipboard?.readText) return null;
-  try {
-    return await navigator.clipboard.readText();
-  } catch {
-    return null;
-  }
+  void writeClipboardText(text).then((ok) => {
+    if (!ok && fallbackEl && range) {
+      fallbackEl.focus();
+      fallbackEl.setSelectionRange(range.start, range.end);
+      try {
+        document.execCommand?.("copy");
+      } catch { /* ignore */ }
+    }
+  });
 }
 
 /**

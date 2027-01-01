@@ -401,13 +401,29 @@ Deno.test("NativeEngine uses contextMenu:'native' + bubble query on WKWebView an
   assertEquals(received.length, 0);
 
   // 2nd right-click not handled by YouTube -> emitted to Qutty (after verdict + video hit-test).
-  wk.setQueryResult({ installed: true, handled: false });
+  wk.setQueryResult({
+    installed: true,
+    handled: false,
+    selectionText: "selected from shadow dom",
+  });
+  const receivedFull: { x: number; y: number; selectionText?: string }[] = [];
+  wkView.on("context-menu", (e) =>
+    receivedFull.push({
+      x: e.x,
+      y: e.y,
+      ...(e.selectionText ? { selectionText: e.selectionText } : {}),
+    }));
   wk.emitRaw("context-menu", { x: 100, y: 120, isEditable: false });
   await Promise.resolve();
   await Promise.resolve();
   await Promise.resolve();
   await Promise.resolve();
   assertEquals(received, [{ x: 100, y: 120 }]);
+  assertEquals(receivedFull, [{
+    x: 100,
+    y: 120,
+    selectionText: "selected from shadow dom",
+  }]);
   await wkView.close();
 
   // CEF path: keeps contextMenu: "app" and emits directly without shim evaluate.

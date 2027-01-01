@@ -68,6 +68,8 @@ export interface PageFirstContextMenuVerdict {
   clientX?: number;
   /** Exact DOM `MouseEvent.clientY` recorded on capture (CSS viewport pixels), when available. */
   clientY?: number;
+  /** Selected text captured at right-click time (including Shadow DOM / input controls), if any. */
+  selectionText?: string;
 }
 
 const YT_MENU_HELPERS = `
@@ -122,6 +124,61 @@ ${YT_MENU_HELPERS}
       if (r) r.dataset.quttyCtxState = JSON.stringify(s);
     } catch (_) {}
   };
+  const readSelectedText = (ev) => {
+    try {
+      const readControl = (el) => {
+        if (!el) return "";
+        const tag = el.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA") {
+          const s = el.selectionStart;
+          const end = el.selectionEnd;
+          if (typeof s === "number" && typeof end === "number" && end > s) {
+            return String(el.value || "").slice(s, end);
+          }
+        }
+        return "";
+      };
+      const walkShadow = (root, depth) => {
+        if (!root || depth > 5) return "";
+        if (typeof root.getSelection === "function") {
+          const t = String(root.getSelection() || "");
+          if (t) return t;
+        }
+        const a = root.activeElement;
+        if (a) {
+          const ctl = readControl(a);
+          if (ctl) return ctl;
+          if (a.shadowRoot) {
+            const inner = walkShadow(a.shadowRoot, depth + 1);
+            if (inner) return inner;
+          }
+        }
+        return "";
+      };
+      const winSel = typeof window.getSelection === "function"
+        ? String(window.getSelection() || "")
+        : "";
+      if (winSel) return winSel.slice(0, 131072);
+      const active = document.activeElement;
+      const activeCtl = readControl(active);
+      if (activeCtl) return activeCtl.slice(0, 131072);
+      if (active && active.shadowRoot) {
+        const s = walkShadow(active.shadowRoot, 1);
+        if (s) return s.slice(0, 131072);
+      }
+      const target = typeof ev.composedPath === "function"
+        ? ev.composedPath()[0]
+        : ev.target;
+      if (target && typeof target.getRootNode === "function") {
+        const rn = target.getRootNode();
+        if (rn && rn !== document) {
+          const s = walkShadow(rn, 1);
+          if (s) return s.slice(0, 131072);
+        }
+      }
+    } catch (_) {}
+    return "";
+  };
   const state = {
     seq: 0,
     bubbled: false,
@@ -129,6 +186,7 @@ ${YT_MENU_HELPERS}
     ytWasOpen: false,
     clientX: null,
     clientY: null,
+    selectionText: "",
   };
   writeState(state);
   window.addEventListener("contextmenu", (e) => {
@@ -139,6 +197,7 @@ ${YT_MENU_HELPERS}
     state.ytWasOpen = findOpenYtMenu() !== null;
     state.clientX = typeof e.clientX === "number" ? e.clientX : null;
     state.clientY = typeof e.clientY === "number" ? e.clientY : null;
+    state.selectionText = readSelectedText(e);
     writeState(state);
   }, true);
   window.addEventListener("contextmenu", (e) => {
@@ -193,14 +252,17 @@ ${YT_MENU_HELPERS}
   const coords = typeof s.clientX === "number" && typeof s.clientY === "number"
     ? { clientX: s.clientX, clientY: s.clientY }
     : {};
+  const selection = typeof s.selectionText === "string" && s.selectionText.length > 0
+    ? { selectionText: s.selectionText }
+    : {};
   if (!s.bubbled && s.ytWasOpen) {
     const ytOpen = findOpenYtMenu();
     if (ytOpen) {
       dismissYtMenu(ytOpen);
-      return { installed: true, handled: false, ...coords };
+      return { installed: true, handled: false, ...coords, ...selection };
     }
   }
-  return { installed: true, handled: !s.bubbled || s.prevented, ...coords };
+  return { installed: true, handled: !s.bubbled || s.prevented, ...coords, ...selection };
 })()`;
 
 /** Parse an untrusted `evaluate()` return value into a typed verdict. */
@@ -217,11 +279,16 @@ export function parseContextMenuVerdict(
   const clientY = typeof r.clientY === "number" && Number.isFinite(r.clientY)
     ? r.clientY
     : undefined;
+  const selectionText = typeof r.selectionText === "string" &&
+      r.selectionText.length > 0
+    ? r.selectionText
+    : undefined;
   return {
     installed: r.installed === true,
     handled: r.handled === true,
     ...(clientX !== undefined && clientY !== undefined
       ? { clientX, clientY }
       : {}),
+    ...(selectionText !== undefined ? { selectionText } : {}),
   };
 }
