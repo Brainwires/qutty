@@ -61,6 +61,32 @@ Deno.test("parseDenextRuntimeJson detects independent runtime upgrades without a
   assertEquals(pinnedErrRt.installed, "3.0.0-denext.34");
   assertEquals(pinnedErrRt.channelAvailable, "3.0.0-denext.36");
   assertEquals(pinnedErrRt.upgradeAvailable, true);
+
+  // Newly published runtime under 24h dependency-age hold surfaces as opt-in heldVersion
+  const heldRt = parseDenextRuntimeJson(
+    {
+      runtime: { version: "3.0.0-denext.59" },
+      bundled: { version: "3.0.0-denext.59" },
+      channel: { state: "current", available: null },
+      revocation: { revoked: false },
+    },
+    "3.0.0-denext.68",
+    "3.0.0-denext.68",
+  );
+  assertEquals(heldRt.installed, "3.0.0-denext.59");
+  assertEquals(heldRt.upgradeAvailable, false);
+  assertEquals(heldRt.heldVersion, "3.0.0-denext.68");
+
+  // Already running the latest runtime clears heldVersion
+  const currentRt = parseDenextRuntimeJson(
+    {
+      runtime: { version: "3.0.0-denext.68" },
+      channel: { state: "current", available: null },
+    },
+    "3.0.0-denext.68",
+    "3.0.0-denext.68",
+  );
+  assertEquals(currentRt.heldVersion, undefined);
 });
 
 Deno.test("parseDenextCliVersion, parsePlistVersion, and pickFleetReleaseAsset parse real outputs", () => {
@@ -146,6 +172,72 @@ Deno.test("buildUpdateActionPlan builds safe verified commands for Qutty, Denext
   assertEquals(
     rtPlan?.command,
     '"/Users/dev/.denext/bin/denext" runtime upgrade',
+  );
+
+  // Opt-in held runtime plan uses `runtime use <version>` and validates version syntax
+  const heldSnap: UpdatesSnapshot = {
+    ...snap,
+    denext: {
+      ...snap.denext,
+      runtime: {
+        installed: "3.0.0-denext.59",
+        heldVersion: "3.0.0-denext.68",
+        revoked: false,
+        upgradeAvailable: false,
+      },
+    },
+  };
+  const heldPlan = buildUpdateActionPlan(
+    "upgrade-denext-runtime-latest",
+    heldSnap,
+  );
+  assertEquals(
+    heldPlan?.command,
+    '"/Users/dev/.denext/bin/denext" runtime use 3.0.0-denext.68',
+  );
+  const winHeldPlan = buildUpdateActionPlan(
+    "upgrade-denext-runtime-latest",
+    {
+      ...heldSnap,
+      os: "windows",
+      denext: {
+        ...heldSnap.denext,
+        binaryPath: "C:\\Users\\dev\\.denext\\bin\\denext.exe",
+      },
+    },
+  );
+  assertEquals(
+    winHeldPlan?.command,
+    '& "C:\\Users\\dev\\.denext\\bin\\denext.exe" runtime use 3.0.0-denext.68',
+  );
+  const badHeldPlan = buildUpdateActionPlan("upgrade-denext-runtime-latest", {
+    ...heldSnap,
+    denext: {
+      ...heldSnap.denext,
+      runtime: { ...heldSnap.denext.runtime, heldVersion: "3.0.0;id" },
+    },
+  });
+  assertEquals(badHeldPlan, null);
+
+  // Older desktop backend fallback: uses latestPublished when heldVersion is omitted
+  const legacyHeldPlan = buildUpdateActionPlan(
+    "upgrade-denext-runtime-latest",
+    {
+      ...heldSnap,
+      denext: {
+        ...heldSnap.denext,
+        runtime: {
+          installed: "3.0.0-denext.59",
+          latestPublished: "3.0.0-denext.68",
+          revoked: false,
+          upgradeAvailable: false,
+        },
+      },
+    },
+  );
+  assertEquals(
+    legacyHeldPlan?.command,
+    '"/Users/dev/.denext/bin/denext" runtime use 3.0.0-denext.68',
   );
 
   const denextPlan = buildUpdateActionPlan("install-denext", snap);

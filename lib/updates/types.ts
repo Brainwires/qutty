@@ -14,6 +14,11 @@ export interface DenextRuntimeStatus {
   bundled?: string;
   /** Newest runtime offered by Denext's signed runtime channel (e.g. `3.0.0-denext.36`). */
   channelAvailable?: string;
+  /**
+   * Newer runtime already published on the signed channel (or GitHub) that is still inside
+   * Denext's 24-hour dependency-age hold and can be installed immediately via `denext runtime use`.
+   */
+  heldVersion?: string;
   /** Latest published `denext-runtime-v*` release from `Brainwires/deno` (fallback/informational). */
   latestPublished?: string;
   /** Whether the installed runtime is marked revoked by the signed revocation list. */
@@ -78,6 +83,7 @@ export type UpdateActionKind =
   | "install-denext"
   | "upgrade-denext-cli"
   | "upgrade-denext-runtime"
+  | "upgrade-denext-runtime-latest"
   | "install-fleet"
   | "upgrade-fleet";
 
@@ -98,6 +104,7 @@ export const FLEET_RELEASES_URL =
   "https://github.com/Brainwires/fleet/releases/latest";
 
 const SAFE_TAG_RE = /^v?[0-9A-Za-z._-]+$/;
+const SAFE_RUNTIME_VER_RE = /^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.]+)?$/;
 const SAFE_BIN_PATH_RE = /^[A-Za-z0-9_./:\\ -]+$/;
 const SAFE_FLEET_ASSET_URL_RE =
   /^https:\/\/github\.com\/Brainwires\/fleet\/releases\/download\/[A-Za-z0-9._/-]+$/;
@@ -172,6 +179,7 @@ export function parseDenextCliVersion(output: string): string | undefined {
 export function parseDenextRuntimeJson(
   raw: unknown,
   latestPublished?: string,
+  channelHeld?: string,
 ): DenextRuntimeStatus {
   const base: DenextRuntimeStatus = {
     revoked: false,
@@ -219,10 +227,25 @@ export function parseDenextRuntimeJson(
         compareVersion(installed, channelAvailable) < 0,
     );
 
+  const rawHeld = typeof channelHeld === "string" && channelHeld.trim()
+    ? channelHeld.trim()
+    : typeof ch?.held === "string" && ch.held.trim()
+    ? ch.held.trim()
+    : latestPublished?.trim();
+  const heldCandidate = rawHeld && SAFE_RUNTIME_VER_RE.test(rawHeld)
+    ? rawHeld
+    : undefined;
+  const heldVersion = heldCandidate && installed &&
+      compareVersion(installed, heldCandidate) < 0 &&
+      (!channelAvailable || compareVersion(channelAvailable, heldCandidate) < 0)
+    ? heldCandidate
+    : undefined;
+
   return {
     ...(installed ? { installed } : {}),
     ...(bundled ? { bundled } : {}),
     ...(channelAvailable ? { channelAvailable } : {}),
+    ...(heldVersion ? { heldVersion } : {}),
     ...(latestPublished ? { latestPublished } : {}),
     ...(channelState ? { channelState } : {}),
     revoked,
@@ -285,6 +308,32 @@ export function countPendingUpdates(snap: {
   return n;
 }
 
+/**
+ * Resolve a newly published Denext runtime that is newer than the installed runtime (and newer
+ * than `channelAvailable`, if any) so the UI can offer an opt-in `denext runtime use <version>`
+ * upgrade even during the 24-hour dependency-age hold or when talking to an older desktop backend.
+ */
+export function resolveHeldDenextRuntime(
+  runtime: Pick<
+    DenextRuntimeStatus,
+    "installed" | "channelAvailable" | "heldVersion" | "latestPublished"
+  >,
+): string | undefined {
+  const installed = runtime.installed?.trim();
+  if (!installed) return undefined;
+  const candidate = runtime.heldVersion?.trim() ||
+    runtime.latestPublished?.trim();
+  if (!candidate || !SAFE_RUNTIME_VER_RE.test(candidate)) return undefined;
+  if (compareVersion(installed, candidate) >= 0) return undefined;
+  if (
+    runtime.channelAvailable &&
+    compareVersion(runtime.channelAvailable, candidate) >= 0
+  ) {
+    return undefined;
+  }
+  return candidate;
+}
+
 /** Build a safe, transparent terminal command plan for a Brainwires install or upgrade action. */
 export function buildUpdateActionPlan(
   kind: UpdateActionKind,
@@ -326,6 +375,28 @@ export function buildUpdateActionPlan(
     return {
       kind,
       label: "Upgrade Denext Runtime",
+      shell: os === "windows" ? "powershell" : "sh",
+      command,
+      fallbackUrl: DENEXT_RELEASES_URL,
+    };
+  }
+
+  if (kind === "upgrade-denext-runtime-latest") {
+    const target = resolveHeldDenextRuntime(snap.denext.runtime);
+    if (!target) return null;
+    const hasSafeBin = Boolean(
+      snap.denext.binaryPath && SAFE_BIN_PATH_RE.test(snap.denext.binaryPath),
+    );
+    const command = os === "windows"
+      ? (hasSafeBin
+        ? `& "${snap.denext.binaryPath}" runtime use ${target}`
+        : `denext runtime use ${target}`)
+      : (hasSafeBin
+        ? `"${snap.denext.binaryPath}" runtime use ${target}`
+        : `denext runtime use ${target}`);
+    return {
+      kind,
+      label: `Use Denext Runtime ${target}`,
       shell: os === "windows" ? "powershell" : "sh",
       command,
       fallbackUrl: DENEXT_RELEASES_URL,
