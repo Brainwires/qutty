@@ -741,6 +741,38 @@ Deno.test("Wave 1B #7: tileNeedsHtmlOverlay includes swap drag, and SplitGutters
       phase: "entering",
     }),
   );
+  // Occluded or background-pending tiles behind a foreground view must never trigger a global
+  // HTML overlay (prevents snapshot flash / video dimming when opening a link in a new tab).
+  assertFalse(
+    tileNeedsHtmlOverlay({
+      nativeWeb: true,
+      sliding: true,
+      freeformDragging: false,
+      swapDragging: false,
+      phase: "entering",
+      occluded: true,
+    }),
+  );
+  assertFalse(
+    tileNeedsHtmlOverlay({
+      nativeWeb: true,
+      sliding: true,
+      freeformDragging: false,
+      swapDragging: false,
+      phase: "entering",
+      backgroundPending: true,
+    }),
+  );
+  assertFalse(
+    tileNeedsHtmlOverlay({
+      nativeWeb: true,
+      sliding: false,
+      freeformDragging: false,
+      swapDragging: false,
+      phase: "leaving",
+      occluded: true,
+    }),
+  );
 
   // SplitGutters pointerId filtering + blur + unmount cleanup
   const gutter: SplitGutter = {

@@ -271,10 +271,16 @@ export function tileNeedsHtmlOverlay(opts: {
   freeformDragging: boolean;
   swapDragging: boolean;
   phase: Phase;
+  /** Behind another tile in Free-form z-order: its animations never cross above foreground views. */
+  occluded?: boolean;
+  /** Preloading background web tab: mounts silently behind the focused tile without occluding it. */
+  backgroundPending?: boolean;
 }): boolean {
-  return opts.nativeWeb &&
-    (opts.sliding || opts.freeformDragging || opts.swapDragging ||
-      opts.phase === "entering" || opts.phase === "leaving");
+  if (!opts.nativeWeb) return false;
+  if (opts.freeformDragging || opts.swapDragging) return true;
+  if (opts.occluded || opts.backgroundPending) return false;
+  return opts.sliding || opts.phase === "entering" ||
+    opts.phase === "leaving";
 }
 
 /**
@@ -608,6 +614,8 @@ function TerminalTile(props: TerminalTileProps) {
   const rect = drag.live ?? lastRectRef.current;
   const swapDrag = props.swapDrag;
   const lifted = swapDrag?.id === id ? swapDrag : null;
+  const isOccluded = ff?.occluded.has(id) ?? false;
+  const isBackgroundPending = entry.webBackgroundPending === true;
   // A web tile: its toolbar and its page instead of a terminal (the manager never knows its id,
   // so the manager calls below do nothing for it).
   const web = useWebTile(
@@ -617,14 +625,17 @@ function TerminalTile(props: TerminalTileProps) {
     props.web,
     props.onFocus,
     {
-      occluded: ff?.occluded.has(id) ?? false,
+      occluded: isOccluded,
       z: ff ? ff.z.get(id) ?? 1 : 100 - rank,
       key: `${rect.x},${rect.y},${rect.w},${rect.h},${phase}`,
     },
   );
-  // Native web views draw above all HTML: while this tile moves they show their snapshots.
+  // Native web views draw above all HTML: while a visible foreground tile moves they show their
+  // snapshots. Background/occluded tiles behind another tile never pass over foreground views, so
+  // they must not trigger a global HTML overlay (which would snapshot/hide active video playback).
   const nativeWeb = props.web?.engine?.capabilities.drawsAboveHtml === true;
-  const sliding = useTileMotion(rootRef, nativeWeb);
+  const skipMotionOverlay = isOccluded || isBackgroundPending;
+  const sliding = useTileMotion(rootRef, nativeWeb && !skipMotionOverlay);
   useHtmlOverlay(
     tileNeedsHtmlOverlay({
       nativeWeb,
@@ -632,6 +643,8 @@ function TerminalTile(props: TerminalTileProps) {
       freeformDragging: drag.live !== null,
       swapDragging: lifted !== null,
       phase,
+      occluded: isOccluded,
+      backgroundPending: isBackgroundPending,
     }),
   );
 
@@ -639,7 +652,7 @@ function TerminalTile(props: TerminalTileProps) {
   useEffect(() => {
     if (visible) {
       if (phase === "shown") return;
-      if (phase === "leaving" || props.reducedMotion) {
+      if (phase === "leaving" || props.reducedMotion || skipMotionOverlay) {
         setPhase("shown");
         return;
       }
@@ -662,12 +675,12 @@ function TerminalTile(props: TerminalTileProps) {
     if (phase === "leaving") {
       const t = setTimeout(
         () => setPhase("parked"),
-        props.reducedMotion ? 0 : LEAVE_MS,
+        props.reducedMotion || skipMotionOverlay ? 0 : LEAVE_MS,
       );
       return () => clearTimeout(t);
     }
-    setPhase(props.reducedMotion ? "parked" : "leaving");
-  }, [visible, phase, props.reducedMotion]);
+    setPhase(props.reducedMotion || skipMotionOverlay ? "parked" : "leaving");
+  }, [visible, phase, props.reducedMotion, skipMotionOverlay]);
 
   // A focus request made while the tile was parked (display:none) lands once it is displayed.
   useEffect(() => {
