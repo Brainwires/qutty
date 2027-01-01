@@ -338,11 +338,15 @@ export class UpdatesHostService {
     );
     let denextInstalledVer: string | undefined;
     let runtimeJson: unknown = null;
+    let heldRuntime: string | undefined;
     if (denextBin) {
-      const [verRes, rtRes] = await Promise.all([
+      const [verRes, rtRes, listRes] = await Promise.all([
         this.#runner.run(denextBin, ["--version"], { timeoutMs: 8_000 })
           .catch(() => ({ code: 1, out: "" })),
         this.#runner.run(denextBin, ["runtime", "version", "--json"], {
+          timeoutMs: 12_000,
+        }).catch(() => ({ code: 1, out: "" })),
+        this.#runner.run(denextBin, ["runtime", "list", "--json"], {
           timeoutMs: 12_000,
         }).catch(() => ({ code: 1, out: "" })),
       ]);
@@ -358,10 +362,25 @@ export class UpdatesHostService {
           }
         } catch { /* ignore non-JSON output */ }
       }
+      if (listRes.out.trim()) {
+        try {
+          const jsonStart = listRes.out.indexOf("{");
+          const jsonEnd = listRes.out.lastIndexOf("}");
+          if (jsonStart >= 0 && jsonEnd > jsonStart) {
+            const parsed = JSON.parse(
+              listRes.out.slice(jsonStart, jsonEnd + 1),
+            ) as { held?: unknown };
+            if (typeof parsed.held === "string" && parsed.held.trim()) {
+              heldRuntime = parsed.held.trim();
+            }
+          }
+        } catch { /* ignore non-JSON output */ }
+      }
     }
     const runtime = parseDenextRuntimeJson(
       runtimeJson,
       latestPublishedRuntime,
+      heldRuntime,
     );
     const denext: DenextUpdateStatus = {
       installed: denextBin !== undefined,

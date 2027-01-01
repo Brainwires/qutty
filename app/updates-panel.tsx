@@ -5,6 +5,7 @@
 import { useEffect, useState } from "denext";
 import {
   buildUpdateActionPlan,
+  resolveHeldDenextRuntime,
   type UpdateActionKind,
   type UpdatesSnapshot,
 } from "../lib/updates/types.ts";
@@ -202,139 +203,179 @@ export function UpdatesPanel(props: UpdatesPanelProps) {
           </div>
 
           {/* Denext CLI + independent Denext Runtime */}
-          <div class="updates-card" data-testid="updates-card-denext">
-            <div class="updates-card-top">
-              <strong>Denext</strong>
-              <span
-                class={`updates-badge ${
-                  !snapshot.denext.installed
-                    ? "is-missing"
-                    : snapshot.denext.runtime.revoked
-                    ? "is-alert"
-                    : snapshot.denext.updateAvailable ||
-                        snapshot.denext.runtime.upgradeAvailable
-                    ? "is-update"
-                    : "is-ok"
-                }`}
-              >
-                {!snapshot.denext.installed
-                  ? "Not installed"
-                  : snapshot.denext.runtime.revoked
-                  ? "Runtime revoked!"
-                  : snapshot.denext.updateAvailable
-                  ? `CLI v${snapshot.denext.latestVersion}`
-                  : snapshot.denext.runtime.upgradeAvailable
-                  ? "Runtime update"
-                  : "Up to date"}
-              </span>
-            </div>
+          {(() => {
+            const heldRuntime = resolveHeldDenextRuntime(
+              snapshot.denext.runtime,
+            );
+            return (
+              <div class="updates-card" data-testid="updates-card-denext">
+                <div class="updates-card-top">
+                  <strong>Denext</strong>
+                  <span
+                    class={`updates-badge ${
+                      !snapshot.denext.installed
+                        ? "is-missing"
+                        : snapshot.denext.runtime.revoked
+                        ? "is-alert"
+                        : snapshot.denext.updateAvailable ||
+                            snapshot.denext.runtime.upgradeAvailable ||
+                            heldRuntime
+                        ? "is-update"
+                        : "is-ok"
+                    }`}
+                  >
+                    {!snapshot.denext.installed
+                      ? "Not installed"
+                      : snapshot.denext.runtime.revoked
+                      ? "Runtime revoked!"
+                      : snapshot.denext.updateAvailable
+                      ? `CLI v${snapshot.denext.latestVersion}`
+                      : snapshot.denext.runtime.upgradeAvailable
+                      ? "Runtime update"
+                      : heldRuntime
+                      ? "New runtime (opt-in)"
+                      : "Up to date"}
+                  </span>
+                </div>
 
-            <div class="updates-meta">
-              {snapshot.denext.installed
-                ? (
-                  <>
-                    CLI:{" "}
-                    <code>
-                      v{snapshot.denext.installedVersion ?? "installed"}
-                    </code>
-                    {snapshot.denext.latestVersion && (
+                <div class="updates-meta">
+                  {snapshot.denext.installed
+                    ? (
                       <>
-                        {" / "}Latest:{" "}
-                        <code>v{snapshot.denext.latestVersion}</code>
+                        CLI:{" "}
+                        <code>
+                          v{snapshot.denext.installedVersion ?? "installed"}
+                        </code>
+                        {snapshot.denext.latestVersion && (
+                          <>
+                            {" / "}Latest:{" "}
+                            <code>v{snapshot.denext.latestVersion}</code>
+                          </>
+                        )}
+                      </>
+                    )
+                    : (
+                      <>
+                        Write-once Deno framework
+                        {snapshot.denext.latestVersion
+                          ? ` (latest v${snapshot.denext.latestVersion})`
+                          : ""}
                       </>
                     )}
-                  </>
-                )
-                : (
-                  <>
-                    Write-once Deno framework
-                    {snapshot.denext.latestVersion
-                      ? ` (latest v${snapshot.denext.latestVersion})`
-                      : ""}
-                  </>
-                )}
-            </div>
+                </div>
 
-            <div class="updates-subrow" data-testid="updates-denext-runtime">
-              <span>
-                <strong>Runtime:</strong>{" "}
-                <code>
-                  {snapshot.denext.runtime.installed ??
-                    snapshot.denext.runtime.latestPublished ?? "—"}
-                </code>
-                {snapshot.denext.runtime.channelAvailable &&
-                  snapshot.denext.runtime.channelAvailable !==
-                    snapshot.denext.runtime.installed &&
-                  (
-                    <>
-                      {" → "}
-                      <code>{snapshot.denext.runtime.channelAvailable}</code>
-                    </>
-                  )}
-              </span>
-              <span class="field-hint">
-                Upgrades independently via signed channel without a full Denext
-                CLI release.
-              </span>
-            </div>
+                <div
+                  class="updates-subrow"
+                  data-testid="updates-denext-runtime"
+                >
+                  <span>
+                    <strong>Runtime:</strong>{" "}
+                    <code>
+                      {snapshot.denext.runtime.installed ??
+                        snapshot.denext.runtime.latestPublished ?? "—"}
+                    </code>
+                    {snapshot.denext.runtime.channelAvailable &&
+                      snapshot.denext.runtime.channelAvailable !==
+                        snapshot.denext.runtime.installed &&
+                      (
+                        <>
+                          {" → "}
+                          <code>
+                            {snapshot.denext.runtime.channelAvailable}
+                          </code>
+                        </>
+                      )}
+                    {heldRuntime && (
+                      <>
+                        {" → "}
+                        <code>{heldRuntime}</code>{" "}
+                        <span class="field-hint">(new, 24h hold)</span>
+                      </>
+                    )}
+                  </span>
+                  <span class="field-hint">
+                    {heldRuntime
+                      ? "Newly published on the signed channel (inside the 24-hour age hold). Opt in now or wait for automatic upgrade."
+                      : "Upgrades independently via signed channel without a full Denext CLI release."}
+                  </span>
+                </div>
 
-            <div class="updates-actions">
-              {!snapshot.denext.installed
-                ? (
+                <div class="updates-actions">
+                  {!snapshot.denext.installed
+                    ? (
+                      <button
+                        type="button"
+                        class="btn-primary"
+                        data-testid="updates-install-denext"
+                        onClick={() => props.onRunAction("install-denext")}
+                      >
+                        Install Denext
+                      </button>
+                    )
+                    : (
+                      <>
+                        {snapshot.denext.runtime.upgradeAvailable && (
+                          <button
+                            type="button"
+                            class="btn-primary"
+                            data-testid="updates-upgrade-denext-runtime"
+                            onClick={() =>
+                              props.onRunAction("upgrade-denext-runtime")}
+                          >
+                            Upgrade Runtime
+                          </button>
+                        )}
+                        {heldRuntime && (
+                          <button
+                            type="button"
+                            class={snapshot.denext.runtime.upgradeAvailable
+                              ? "btn-quiet"
+                              : "btn-primary"}
+                            data-testid="updates-use-held-denext-runtime"
+                            title={`Run denext runtime use ${heldRuntime}`}
+                            onClick={() =>
+                              props.onRunAction(
+                                "upgrade-denext-runtime-latest",
+                              )}
+                          >
+                            Use {heldRuntime} Now
+                          </button>
+                        )}
+                        {snapshot.denext.updateAvailable && (
+                          <button
+                            type="button"
+                            class="btn-primary"
+                            data-testid="updates-upgrade-denext-cli"
+                            onClick={() =>
+                              props.onRunAction("upgrade-denext-cli")}
+                          >
+                            Upgrade Denext CLI
+                          </button>
+                        )}
+                        {!snapshot.denext.runtime.upgradeAvailable && (
+                          <button
+                            type="button"
+                            class="btn-quiet"
+                            title="Run denext runtime upgrade"
+                            onClick={() =>
+                              props.onRunAction("upgrade-denext-runtime")}
+                          >
+                            Check Runtime Channel
+                          </button>
+                        )}
+                      </>
+                    )}
                   <button
                     type="button"
-                    class="btn-primary"
-                    data-testid="updates-install-denext"
-                    onClick={() => props.onRunAction("install-denext")}
+                    class="btn-quiet"
+                    onClick={() => props.onOpenUrl(snapshot.denext.releaseUrl)}
                   >
-                    Install Denext
+                    Releases
                   </button>
-                )
-                : (
-                  <>
-                    {snapshot.denext.runtime.upgradeAvailable && (
-                      <button
-                        type="button"
-                        class="btn-primary"
-                        data-testid="updates-upgrade-denext-runtime"
-                        onClick={() =>
-                          props.onRunAction("upgrade-denext-runtime")}
-                      >
-                        Upgrade Runtime
-                      </button>
-                    )}
-                    {snapshot.denext.updateAvailable && (
-                      <button
-                        type="button"
-                        class="btn-primary"
-                        data-testid="updates-upgrade-denext-cli"
-                        onClick={() => props.onRunAction("upgrade-denext-cli")}
-                      >
-                        Upgrade Denext CLI
-                      </button>
-                    )}
-                    {!snapshot.denext.runtime.upgradeAvailable && (
-                      <button
-                        type="button"
-                        class="btn-quiet"
-                        title="Run denext runtime upgrade"
-                        onClick={() =>
-                          props.onRunAction("upgrade-denext-runtime")}
-                      >
-                        Check Runtime Channel
-                      </button>
-                    )}
-                  </>
-                )}
-              <button
-                type="button"
-                class="btn-quiet"
-                onClick={() => props.onOpenUrl(snapshot.denext.releaseUrl)}
-              >
-                Releases
-              </button>
-            </div>
-          </div>
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Fleet */}
           <div class="updates-card" data-testid="updates-card-fleet">
