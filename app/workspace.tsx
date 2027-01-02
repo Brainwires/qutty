@@ -77,6 +77,7 @@ import {
   newBackendSpy,
   withBackendSpy,
 } from "../lib/test-hooks.ts";
+import { emojiPickerLabel } from "../lib/os-labels.ts";
 import { makeTitle } from "../lib/workspace/format.ts";
 import {
   commandForKey,
@@ -2134,6 +2135,13 @@ function WorkspaceView() {
       void writeClipboardText(text).then((ok) => {
         if (!ok) console.warn("web tile: the clipboard refused");
       }),
+    ...(desktop && emojiPickerLabel(platform)
+      ? {
+        showEmojiPicker: () =>
+          managerRef.current?.backend.showEmojiPicker() ??
+            Promise.resolve(false),
+      }
+      : {}),
     revealFile: (path) =>
       void managerRef.current?.backend.linkOpen({ kind: "reveal", path })
         .catch((err) => console.warn("web tile: reveal failed", err)),

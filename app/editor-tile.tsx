@@ -170,9 +170,11 @@ import { MultibufferView } from "./multibuffer-view.tsx";
 import { PopupMenu } from "./web-menu.tsx";
 import {
   buildTextareaClipboardCallbacks,
+  buildTextareaEmojiPicker,
   buildTextContextMenuEntries,
   tryNativeTextareaInsert,
 } from "./text-context-menu.ts";
+import { getPtyBackend } from "../lib/pty-client.ts";
 import {
   applyTextTransform,
   TEXT_TRANSFORMS,
@@ -3282,9 +3284,19 @@ export function EditorTileBody(props: EditorTileProps) {
       : aiDisabledReason
       ? "AI Off"
       : undefined;
+    const ptyBackend = typeof window !== "undefined" ? getPtyBackend() : null;
+    const emojiPicker = buildTextareaEmojiPicker({
+      getEl,
+      start,
+      end,
+      showEmojiPicker: ptyBackend?.kind === "desktop"
+        ? () => ptyBackend.showEmojiPicker()
+        : null,
+    });
     return buildTextContextMenuEntries({
       selectedText,
       hasText: text.length > 0,
+      ...(emojiPicker ? { emojiPicker } : {}),
       aiDisabledReason,
       ...(aiHint ? { aiHint } : {}),
       writingBusy: writingToolBusy !== null,

@@ -468,8 +468,8 @@ export interface WebViewHandle {
   setZOrder(z: number): Promise<void>;
   /** The element moved without changing size (a `transform`): measure it again. */
   relayout(): void;
-  /** Give the page the keyboard. */
-  focus(): Promise<void>;
+  /** Give the page the keyboard (`force`: re-issue native focus even if tracked focused). */
+  focus(force?: boolean): Promise<void>;
   /** The tile lost the workspace's focus: hand the keyboard back to the app if the page has it. */
   blur(): Promise<void>;
   /**

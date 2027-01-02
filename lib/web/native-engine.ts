@@ -1141,15 +1141,16 @@ class NativeView implements WebViewHandle {
     }
   }
 
-  focus(): Promise<void> {
+  focus(force = false): Promise<void> {
     if (this.#isClosed) return Promise.resolve();
     this.#shared.takeKeyboard();
     if (
-      this.#focus.kind === "focused" || this.#focus.kind === "hiding-focused"
+      !force &&
+      (this.#focus.kind === "focused" || this.#focus.kind === "hiding-focused")
     ) {
       return Promise.resolve();
     }
-    if (this.#focus.kind === "blurring") {
+    if (!force && this.#focus.kind === "blurring") {
       this.#focus = { kind: "focused" };
       return Promise.resolve();
     }
@@ -1526,9 +1527,11 @@ class NativeView implements WebViewHandle {
       const video = await this.#hitTestVideoAt(hitX, hitY, seq);
       if (this.#isClosed || seq !== this.#ctxSeq) return;
       const selectionText = payload.selectionText || verdict.selectionText;
+      const isEditable = payload.isEditable || verdict.isEditable === true;
       this.#emit("context-menu", {
         ...payload,
         ...(selectionText ? { selectionText } : {}),
+        ...(isEditable ? { isEditable: true } : {}),
         ...(video ? { video } : {}),
       });
     } catch {

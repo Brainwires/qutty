@@ -90,3 +90,24 @@ export function attentionLabel(platform: KeyPlatform): string {
 export function clickModifier(platform: KeyPlatform): string {
   return platform === "mac" ? "⌘" : "Ctrl";
 }
+
+/**
+ * Context-menu label for the OS's native Emoji & Symbols picker (matching Chrome):
+ * `"Emoji & Symbols"` on macOS, `"Emoji"` on Windows, `null` on Linux (no universal picker IPC).
+ */
+export function emojiPickerLabel(platform: KeyPlatform): string | null {
+  return platform === "mac"
+    ? "Emoji & Symbols"
+    : platform === "win"
+    ? "Emoji"
+    : null;
+}
+
+/** Shortcut hint shown beside the native Emoji & Symbols context-menu item. */
+export function emojiPickerHint(platform: KeyPlatform): string | undefined {
+  return platform === "mac"
+    ? "⌃⌘Space"
+    : platform === "win"
+    ? "Win+."
+    : undefined;
+}

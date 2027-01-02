@@ -70,6 +70,8 @@ export interface PageFirstContextMenuVerdict {
   clientY?: number;
   /** Selected text captured at right-click time (including Shadow DOM / input controls), if any. */
   selectionText?: string;
+  /** Whether the right-clicked target (including inside Shadow DOM) is an editable text field. */
+  isEditable?: boolean;
 }
 
 const YT_MENU_HELPERS = `
@@ -179,6 +181,36 @@ ${YT_MENU_HELPERS}
     } catch (_) {}
     return "";
   };
+  const detectEditable = (ev) => {
+    try {
+      const NON_TEXT_INPUTS = new Set([
+        "button", "checkbox", "color", "file", "hidden", "image",
+        "radio", "range", "reset", "submit",
+      ]);
+      const isEditableNode = (node) => {
+        if (!node || node.nodeType !== 1) return false;
+        const el = node;
+        if (el.isContentEditable === true) return true;
+        const tag = el.tagName;
+        if (tag === "TEXTAREA") return !el.disabled && !el.readOnly;
+        if (tag === "INPUT") {
+          const t = String(el.type || "text").toLowerCase();
+          return !NON_TEXT_INPUTS.has(t) && !el.disabled && !el.readOnly;
+        }
+        return false;
+      };
+      const path = typeof ev.composedPath === "function" ? ev.composedPath() : [ev.target];
+      for (let i = 0; i < path.length; i++) {
+        if (isEditableNode(path[i])) return true;
+      }
+      let cur = document.activeElement;
+      for (let depth = 0; cur && depth < 6; depth++) {
+        if (isEditableNode(cur)) return true;
+        cur = cur.shadowRoot ? cur.shadowRoot.activeElement : null;
+      }
+    } catch (_) {}
+    return false;
+  };
   const state = {
     seq: 0,
     bubbled: false,
@@ -187,6 +219,7 @@ ${YT_MENU_HELPERS}
     clientX: null,
     clientY: null,
     selectionText: "",
+    isEditable: false,
   };
   writeState(state);
   window.addEventListener("contextmenu", (e) => {
@@ -198,6 +231,7 @@ ${YT_MENU_HELPERS}
     state.clientX = typeof e.clientX === "number" ? e.clientX : null;
     state.clientY = typeof e.clientY === "number" ? e.clientY : null;
     state.selectionText = readSelectedText(e);
+    state.isEditable = detectEditable(e);
     writeState(state);
   }, true);
   window.addEventListener("contextmenu", (e) => {
@@ -255,14 +289,15 @@ ${YT_MENU_HELPERS}
   const selection = typeof s.selectionText === "string" && s.selectionText.length > 0
     ? { selectionText: s.selectionText }
     : {};
+  const editable = s.isEditable === true ? { isEditable: true } : {};
   if (!s.bubbled && s.ytWasOpen) {
     const ytOpen = findOpenYtMenu();
     if (ytOpen) {
       dismissYtMenu(ytOpen);
-      return { installed: true, handled: false, ...coords, ...selection };
+      return { installed: true, handled: false, ...coords, ...selection, ...editable };
     }
   }
-  return { installed: true, handled: !s.bubbled || s.prevented, ...coords, ...selection };
+  return { installed: true, handled: !s.bubbled || s.prevented, ...coords, ...selection, ...editable };
 })()`;
 
 /** Parse an untrusted `evaluate()` return value into a typed verdict. */
@@ -283,6 +318,7 @@ export function parseContextMenuVerdict(
       r.selectionText.length > 0
     ? r.selectionText
     : undefined;
+  const isEditable = r.isEditable === true ? true : undefined;
   return {
     installed: r.installed === true,
     handled: r.handled === true,
@@ -290,5 +326,6 @@ export function parseContextMenuVerdict(
       ? { clientX, clientY }
       : {}),
     ...(selectionText !== undefined ? { selectionText } : {}),
+    ...(isEditable !== undefined ? { isEditable } : {}),
   };
 }
