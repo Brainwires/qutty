@@ -59,9 +59,11 @@ import { type DiffTarget, DiffView, type HunkAction } from "./scm-diff.tsx";
 import { PopupMenu } from "./web-menu.tsx";
 import {
   buildTextareaClipboardCallbacks,
+  buildTextareaEmojiPicker,
   buildTextContextMenuEntries,
   tryNativeTextareaInsert,
 } from "./text-context-menu.ts";
+import { getPtyBackend } from "../lib/pty-client.ts";
 import {
   applyTextTransform,
   TEXT_TRANSFORMS,
@@ -1951,6 +1953,21 @@ function Panel(props: {
           entries={buildTextContextMenuEntries({
             selectedText: commitContextMenu.selectedText,
             hasText: message.length > 0,
+            ...(() => {
+              const ptyBackend = typeof window !== "undefined"
+                ? getPtyBackend()
+                : null;
+              const emojiPicker = buildTextareaEmojiPicker({
+                getEl: () => commitBoxRef.current,
+                start: commitContextMenu.start,
+                end: commitContextMenu.end,
+                platform: hooks.platform,
+                showEmojiPicker: ptyBackend?.kind === "desktop"
+                  ? () => ptyBackend.showEmojiPicker()
+                  : null,
+              });
+              return emojiPicker ? { emojiPicker } : {};
+            })(),
             allowWholeTextWriting: true,
             aiDisabledReason: hooks.writingTool
               ? null

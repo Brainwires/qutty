@@ -1545,6 +1545,7 @@ function PageContextMenu(props: { view: WebTileView }) {
     run: () => void,
     disabled = false,
     checked?: boolean,
+    hint?: string,
   ) =>
     entries.push({
       kind: "item",
@@ -1553,12 +1554,25 @@ function PageContextMenu(props: { view: WebTileView }) {
       run,
       disabled,
       ...(typeof checked === "boolean" ? { checked } : {}),
+      ...(hint ? { hint } : {}),
     });
   const sep = () => {
     if (entries.length && entries[entries.length - 1].kind !== "sep") {
       entries.push({ kind: "sep" });
     }
   };
+  if (m.isEditable && view.emojiPicker) {
+    const picker = view.emojiPicker;
+    item(
+      "emoji-picker",
+      picker.label,
+      picker.open,
+      false,
+      undefined,
+      picker.hint,
+    );
+    sep();
+  }
   const link = m.linkUrl && parseWebUrl(m.linkUrl) ? m.linkUrl : undefined;
   if (link) {
     item(

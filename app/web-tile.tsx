@@ -144,6 +144,7 @@ import {
   revealLabel,
   type WebDownload,
 } from "../lib/web/downloads.ts";
+import { emojiPickerHint, emojiPickerLabel } from "../lib/os-labels.ts";
 import {
   CLEAR_ORIGIN_DATA_SCRIPT,
   decideRequest,
@@ -382,6 +383,8 @@ export interface WebTileHooks {
   setSharedZoom?(zoom: number): void;
   /** Copy text to the clipboard (the page menu's Copy link, Copy). */
   copy?(text: string): void;
+  /** Open the OS's native Emoji & Symbols picker for the active editable input. */
+  showEmojiPicker?(): Promise<boolean>;
   /** Show a saved download in Finder (the file manager): the backend's `linkOpen` `reveal`. */
   revealFile?(path: string): void;
   /** A step of one of tile `id`'s downloads, for the app-wide list (desktop/downloads.ts). */
@@ -683,6 +686,8 @@ export interface WebTileView {
   copy(text: string): void;
   /** Type `text` into the page's focused field. */
   insertText(text: string): void;
+  /** Native OS Emoji & Symbols picker action for editable page inputs (macOS / Windows). */
+  emojiPicker?: { label: string; hint?: string; open(): void };
   /** Give the keyboard back to the tile's page. */
   focusPage(): void;
   /** The page's downloads (the download bar), newest last. */
@@ -3672,6 +3677,31 @@ export function useWebTile(
     goBy,
     copy,
     insertText: (text) => void viewRef.current?.insertText(text),
+    ...(() => {
+      const plat = hooks?.platform ?? "mac";
+      const label = hooks?.showEmojiPicker ? emojiPickerLabel(plat) : null;
+      if (!label) return {};
+      const hint = emojiPickerHint(plat);
+      return {
+        emojiPicker: {
+          label,
+          ...(hint ? { hint } : {}),
+          open: () => {
+            const v = viewRef.current;
+            const focusPromise = v && wantsPageRef.current
+              ? v.focus(true)
+              : Promise.resolve();
+            void focusPromise.finally(() => {
+              // Give AppKit/WebView2 a tick after the popup menu closes and native child focus
+              // settles so the OS character palette anchors at the active input caret.
+              setTimeout(() => {
+                void hooksRef.current?.showEmojiPicker?.().catch(() => {});
+              }, 30);
+            });
+          },
+        },
+      };
+    })(),
     downloads,
     downloadPause: !!engine?.capabilities.downloadPause,
     downloadAction,

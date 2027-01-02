@@ -44,6 +44,7 @@ import { ITEM, REPO_URL } from "../lib/workspace/menus.ts";
 import { type CommandRunner, helperRunner } from "./ollama.ts";
 import { findProgram } from "./run-command.ts";
 import { revealInExplorer, shellOpen } from "./os/win32.ts";
+import { showNativeEmojiPicker } from "./os/emoji-picker.ts";
 import { type HostOs, hostOs } from "./os/env.ts";
 import { isAbsolutePath } from "../lib/os-path.ts";
 import {
@@ -488,6 +489,11 @@ export default defineDesktopExtension({
         const a = args as { groups?: FileAssociationGroupId[] };
         return requireAssocService().set(a.groups);
       },
+    },
+    /** Open the OS's native Emoji & Symbols character palette for the active text input. */
+    showEmojiPicker: {
+      input: emptyInput,
+      handler: (): Promise<boolean> => Promise.resolve(showNativeEmojiPicker()),
     },
   },
 });

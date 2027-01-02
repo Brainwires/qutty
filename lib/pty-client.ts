@@ -509,6 +509,8 @@ export interface PtyBackend {
   setFileAssociations(
     groups?: readonly FileAssociationGroupId[],
   ): Promise<SetFileAssociationsResult>;
+  /** Open the OS's native Emoji & Symbols character palette for the focused input. */
+  showEmojiPicker(): Promise<boolean>;
 
   // --- Skins (desktop/skins.ts) --------------------------------------------------------------
 
@@ -1651,6 +1653,7 @@ export function createDesktopBackend(
       links.setFileAssociations(
         groups === undefined ? {} : { groups: [...groups] },
       ),
+    showEmojiPicker: () => links.showEmojiPicker({}),
     skins: {
       list: () => skins.list({}),
       get: (id) => skins.get({ id }),
@@ -3795,6 +3798,7 @@ export function createDemoBackend(): PtyBackend {
     fileAssociationsStatus: () => fileAssocs.status(),
     setFileAssociations: (groups) =>
       fileAssocs.set(groups ?? ["text", "markdown", "source", "web", "data"]),
+    showEmojiPicker: () => Promise.resolve(false),
     skins,
     osA11y: () => Promise.resolve({ ...UNKNOWN_A11Y }),
     scm: createDemoScm(),

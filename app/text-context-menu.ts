@@ -2,6 +2,8 @@
 // surfaces (Editor tile & SCM commit message box).
 
 import { readClipboardText, writeClipboardText } from "../lib/clipboard.ts";
+import { emojiPickerHint, emojiPickerLabel } from "../lib/os-labels.ts";
+import { detectKeyPlatform, type KeyPlatform } from "../lib/workspace/keys.ts";
 import type { MenuEntry } from "./web-menu.tsx";
 import {
   applicableTransforms,
@@ -13,9 +15,17 @@ import {
   type WritingToolKind,
 } from "../lib/editor/writing-tools.ts";
 
+export interface EmojiPickerMenuAction {
+  label: string;
+  hint?: string;
+  open(): void;
+}
+
 export interface TextContextMenuOptions {
   selectedText: string;
   hasText: boolean;
+  /** Native OS Emoji & Symbols picker action shown at the top of editable menus (macOS / Windows). */
+  emojiPicker?: EmojiPickerMenuAction;
   /** When true, show Writing Tools for the entire text when no selection exists (SCM commit box). */
   allowWholeTextWriting?: boolean;
   /** If non-null, AI writing tools are disabled with this tooltip explanation. */
@@ -37,7 +47,19 @@ export function buildTextContextMenuEntries(
   opts: TextContextMenuOptions,
 ): MenuEntry[] {
   const hasSelection = opts.selectedText.length > 0;
-  const entries: MenuEntry[] = [
+  const entries: MenuEntry[] = [];
+  if (opts.emojiPicker) {
+    const picker = opts.emojiPicker;
+    entries.push({
+      kind: "item",
+      id: "edit-emoji-picker",
+      label: picker.label,
+      ...(picker.hint ? { hint: picker.hint } : {}),
+      run: () => picker.open(),
+    });
+    entries.push({ kind: "sep" });
+  }
+  entries.push(
     {
       kind: "item",
       id: "edit-cut",
@@ -65,7 +87,7 @@ export function buildTextContextMenuEntries(
       disabled: !opts.hasText,
       run: () => opts.onSelectAll(),
     },
-  ];
+  );
 
   const showWritingTools = hasSelection ||
     (opts.allowWholeTextWriting === true && opts.hasText &&
@@ -218,6 +240,48 @@ export function buildTextareaClipboardCallbacks(opts: {
         el.setSelectionRange(0, el.value.length);
         opts.onAfterSelectAll?.(el);
       });
+    },
+  };
+}
+
+/**
+ * Build the native Emoji & Symbols menu action for a `<textarea>` (Editor / SCM commit box).
+ * Restores focus and selection to the textarea before triggering the OS character palette.
+ */
+export function buildTextareaEmojiPicker(opts: {
+  getEl(): HTMLTextAreaElement | null;
+  start: number;
+  end: number;
+  showEmojiPicker?: (() => Promise<boolean>) | null;
+  platform?: KeyPlatform;
+}): EmojiPickerMenuAction | undefined {
+  if (!opts.showEmojiPicker) return undefined;
+  const platform = opts.platform ?? detectKeyPlatform();
+  const label = emojiPickerLabel(platform);
+  if (!label) return undefined;
+  const hint = emojiPickerHint(platform);
+  const trigger = opts.showEmojiPicker;
+  return {
+    label,
+    ...(hint ? { hint } : {}),
+    open: () => {
+      const el = opts.getEl();
+      if (el) {
+        el.focus();
+        try {
+          el.setSelectionRange(opts.start, opts.end);
+        } catch { /* ignore */ }
+      }
+      setTimeout(() => {
+        const cur = opts.getEl();
+        if (cur && document.activeElement !== cur) {
+          cur.focus();
+          try {
+            cur.setSelectionRange(opts.start, opts.end);
+          } catch { /* ignore */ }
+        }
+        void trigger().catch(() => {});
+      }, 30);
     },
   };
 }
